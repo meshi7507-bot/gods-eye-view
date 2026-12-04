@@ -1,0 +1,574 @@
+/**
+ * @module flight/main
+ * @description Flight mode: take off from a real airport, or start anywhere
+ * on Earth (the poles included), and fly over Google Photorealistic 3D Tiles
+ * when a key or token is configured, else over Esri imagery and keyless
+ * terrain. Uses the app's own viewer, tiles loader and fleet models.
+ */
+import * as Cesium from 'cesium';
+import './flight.css';
+import '../render/cesium/unbound.js';
+import { createApplicationViewer } from '../render/cesium/applicationViewer.js';
+import { inputFor } from '../input/dispatcher.js';
+import { loadPhotorealisticTileset } from '../render/cesium/google3d.js';
+import { createEsriImagery } from '../render/cesium/mapImagery.js';
+import { KEYLESS_TERRAIN_URL } from '../maps/keylessTerrain.js';
+import { createGoogleTokenSource } from '../maps/googleTokens.js';
+import { AIRCRAFT, attitude, createState, step, upAt, v } from './physics.js';
+import { REGIONS } from './places.js';
+
+const $ = (id) => document.getElementById(id);
+const KT = 1.94384;
+const FT = 3.28084;
+
+const viewer = createApplicationViewer({
+  container: $('globe'),
+  creditContainer: $('credits'),
+  showRenderLoopErrors: false,
+});
+const { scene, camera } = viewer;
+scene.requestRenderMode = false;
+
+let tileset = null;
+let catalog = {};
+let plane = null; // { key, spec, model, clearance, length }
+let state = null;
+let view = 'chase';
+let camPos = null;
+let ground = 0;
+let frame = 0;
+let last = performance.now();
+let mode = 'menu';
+let startAir = false;
+let picking = false;
+let aircraftKey = 'a320';
+let releaseCamera = null;
+/** A new button from the page's template. */
+const newButton = () =>
+  $('buttonTpl').content.firstElementChild.cloneNode(true);
+
+// ---------- world ----------
+async function loadWorld() {
+  const googleApiKey = import.meta.env.GOOGLE_MAPS_API_KEY || '';
+  const result = await loadPhotorealisticTileset(
+    Cesium,
+    {
+      googleApiKey,
+      cesiumToken: import.meta.env.CESIUM_ION_TOKEN || '',
+      googleTokens: googleApiKey ? null : createGoogleTokenSource(),
+    },
+    { requestRender: () => scene.requestRender() },
+  );
+  if (result.tileset) {
+    tileset = result.tileset;
+    scene.primitives.add(tileset);
+    $('source').textContent = 'الخريطة: Google ثلاثية الأبعاد (واقعية)';
+    return;
+  }
+  // No key: the whole globe from Esri imagery on keyless terrain.
+  scene.globe.show = true;
+  scene.globe.depthTestAgainstTerrain = true;
+  scene.globe.baseColor = Cesium.Color.fromCssColorString('#1d3b52');
+  try {
+    viewer.imageryLayers.addImageryProvider(await createEsriImagery());
+  } catch (error) {
+    console.warn('[flight] Esri imagery unavailable', error);
+  }
+  try {
+    scene.terrainProvider =
+      await Cesium.CesiumTerrainProvider.fromUrl(KEYLESS_TERRAIN_URL);
+  } catch (error) {
+    console.warn('[flight] keyless terrain unavailable', error);
+  }
+  $('source').textContent =
+    'الخريطة: صور الأقمار الصناعية + التضاريس (أضف مفتاح Google لمدن ثلاثية الأبعاد)';
+}
+
+async function loadCatalog() {
+  try {
+    const data = await (await fetch('/models/fleet/catalog.json')).json();
+    catalog = data.models ?? data;
+  } catch {
+    catalog = {};
+  }
+}
+
+// ---------- heights ----------
+const toC3 = (p) => new Cesium.Cartesian3(p.x, p.y, p.z);
+
+function sampleGround(carto, exclude) {
+  if (tileset)
+    return scene.sampleHeightSupported
+      ? scene.sampleHeight(carto, exclude)
+      : undefined;
+  return scene.globe.getHeight(carto);
+}
+
+function heights(pos) {
+  const carto = Cesium.Cartographic.fromCartesian(toC3(pos));
+  if (!carto) return { ground, alt: 1e6 };
+  if (frame % 3 === 0) {
+    const h = sampleGround(carto, plane?.model ? [plane.model] : []);
+    if (Number.isFinite(h)) ground = h;
+  }
+  return { ground, alt: carto.height };
+}
+
+async function groundAt(lat, lon) {
+  const carto = Cesium.Cartographic.fromDegrees(lon, lat);
+  try {
+    if (tileset) {
+      const [c] = await scene.sampleHeightMostDetailed([carto]);
+      if (Number.isFinite(c?.height)) return c.height;
+    } else {
+      const [c] = await Cesium.sampleTerrainMostDetailed(
+        scene.terrainProvider,
+        [carto],
+      );
+      if (Number.isFinite(c?.height)) return c.height;
+    }
+  } catch (error) {
+    console.warn('[flight] ground height unavailable', error);
+  }
+  return 0;
+}
+
+function waitForTiles(ms = 8000) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      remove?.();
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    const remove = tileset
+      ? tileset.allTilesLoaded.addEventListener(done)
+      : scene.globe.tileLoadProgressEvent.addEventListener(
+          (n) => n === 0 && done(),
+        );
+  });
+}
+
+// ---------- aircraft ----------
+async function loadPlane(key) {
+  const spec = AIRCRAFT[key];
+  const entry = catalog[spec.model] ?? {};
+  if (plane?.model) scene.primitives.remove(plane.model);
+  const model = await Cesium.Model.fromGltfAsync({
+    url: `/models/fleet/${entry.file ?? `aircraft/${spec.model}.glb`}`,
+    shadows: Cesium.ShadowMode.ENABLED,
+  });
+  scene.primitives.add(model);
+  plane = {
+    key,
+    spec,
+    model,
+    clearance: entry.clearance ?? 2,
+    length: entry.length ?? 30,
+  };
+}
+
+function placeModel() {
+  const { f, r, u, pos } = state;
+  const rot = Cesium.Matrix3.fromColumnMajorArray([
+    -f.x,
+    -f.y,
+    -f.z,
+    r.x,
+    r.y,
+    r.z,
+    u.x,
+    u.y,
+    u.z,
+  ]);
+  plane.model.modelMatrix = Cesium.Matrix4.fromRotationTranslation(
+    rot,
+    toC3(pos),
+    plane.model.modelMatrix,
+  );
+}
+
+async function spawn(lat, lon, heading, air) {
+  mode = 'loading';
+  $('menu').hidden = true;
+  $('crash').hidden = true;
+  $('loading').hidden = false;
+  releaseCamera ??= inputFor(viewer).suspendCamera('flight');
+  camera.setView({
+    destination: Cesium.Cartesian3.fromDegrees(lon, lat, (air ?? 0) + 1800),
+    orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+  });
+  await Promise.all([
+    plane?.key === aircraftKey ? null : loadPlane(aircraftKey),
+    waitForTiles(),
+  ]);
+  const g = await groundAt(lat, lon);
+  ground = g;
+  const enu = Cesium.Transforms.eastNorthUpToFixedFrame(
+    Cesium.Cartesian3.fromDegrees(lon, lat, 0),
+  );
+  const east = Cesium.Matrix4.getColumn(enu, 0, new Cesium.Cartesian3());
+  const north = Cesium.Matrix4.getColumn(enu, 1, new Cesium.Cartesian3());
+  const h = Cesium.Math.toRadians(heading);
+  const forward = v.add(v.mul(north, Math.cos(h)), v.mul(east, Math.sin(h)));
+  const height = air != null ? Math.max(air, g + 600) : g + plane.clearance;
+  const pos = Cesium.Cartesian3.fromDegrees(lon, lat, height);
+  const spec = plane.spec;
+  state = createState(
+    { x: pos.x, y: pos.y, z: pos.z },
+    forward,
+    air != null
+      ? { speed: spec.vmax * 0.62, throttle: 0.65 }
+      : { onGround: true },
+  );
+  plane.model.show = true;
+  placeModel();
+  camPos = null;
+  $('loading').hidden = true;
+  $('hud').hidden = false;
+  mode = 'fly';
+}
+
+// ---------- input ----------
+const keys = new Set();
+const touch = { stick: null, throttle: null, thrValue: null };
+addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  if (mode !== 'fly') return;
+  if (e.code === 'KeyC') toggleView();
+  if (e.code === 'Escape') openMenu();
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+function input() {
+  const k = (...codes) => (codes.some((c) => keys.has(c)) ? 1 : 0);
+  // Stick convention: forward (W / up) lowers the nose.
+  let pitch = k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp');
+  let roll = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
+  const yaw = k('KeyE') - k('KeyQ');
+  let throttle =
+    k('ShiftLeft', 'ShiftRight', 'KeyR') -
+    k('ControlLeft', 'ControlRight', 'KeyF');
+  if (touch.stick) {
+    const dx = (touch.stick.x - touch.stick.ox) / 60;
+    const dy = (touch.stick.y - touch.stick.oy) / 60;
+    roll = Math.max(-1, Math.min(1, dx));
+    pitch = Math.max(-1, Math.min(1, dy));
+  }
+  if (touch.thrValue != null && state) {
+    state.throttle = touch.thrValue;
+    throttle = 0;
+  }
+  return {
+    pitch,
+    roll,
+    yaw,
+    throttle,
+    brake: keys.has('KeyB') || touch.brake === true,
+  };
+}
+
+const canvas = scene.canvas;
+canvas.addEventListener('pointerdown', (e) => {
+  if (picking) return pickStart(e);
+  if (mode !== 'fly' || e.pointerType === 'mouse') return;
+  if (e.clientX < innerWidth * 0.6 && !touch.stick) {
+    touch.stick = {
+      id: e.pointerId,
+      ox: e.clientX,
+      oy: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+    };
+    $('stick').hidden = false;
+    $('stick').style.transform =
+      `translate(${e.clientX - 60}px, ${e.clientY - 60}px)`;
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (touch.stick?.id === e.pointerId) {
+    touch.stick.x = e.clientX;
+    touch.stick.y = e.clientY;
+    const dx = Math.max(-50, Math.min(50, e.clientX - touch.stick.ox));
+    const dy = Math.max(-50, Math.min(50, e.clientY - touch.stick.oy));
+    $('knob').style.transform = `translate(${dx}px, ${dy}px)`;
+  }
+});
+const release = (e) => {
+  if (touch.stick?.id === e.pointerId) {
+    touch.stick = null;
+    $('stick').hidden = true;
+    $('knob').style.transform = '';
+  }
+};
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+
+const thr = $('thr');
+function setThrottleFrom(e) {
+  const box = thr.getBoundingClientRect();
+  touch.thrValue = Math.max(
+    0,
+    Math.min(1, 1 - (e.clientY - box.top) / box.height),
+  );
+}
+thr.addEventListener('pointerdown', (e) => {
+  thr.setPointerCapture(e.pointerId);
+  setThrottleFrom(e);
+});
+thr.addEventListener('pointermove', (e) => {
+  if (thr.hasPointerCapture(e.pointerId)) setThrottleFrom(e);
+});
+const brake = $('brake');
+brake.addEventListener('pointerdown', () => (touch.brake = true));
+for (const ev of ['pointerup', 'pointerleave', 'pointercancel'])
+  brake.addEventListener(ev, () => (touch.brake = false));
+$('camBtn').addEventListener('click', toggleView);
+$('menuBtn').addEventListener('click', openMenu);
+$('retry').addEventListener('click', () => lastSpawn && spawn(...lastSpawn));
+$('crashMenu').addEventListener('click', openMenu);
+
+function toggleView() {
+  view = view === 'chase' ? 'cockpit' : 'chase';
+  camPos = null;
+}
+
+// ---------- camera ----------
+function updateCamera(dt) {
+  const { pos, f, u } = state;
+  const L = plane.length;
+  let target;
+  let dir;
+  let up;
+  if (view === 'cockpit') {
+    target = v.add(
+      v.add(pos, v.mul(f, L * 0.42)),
+      v.mul(u, Math.max(1.2, L * 0.05)),
+    );
+    dir = f;
+    up = u;
+    camPos = target;
+  } else {
+    const back = Math.max(25, L * 1.9);
+    target = v.add(v.sub(pos, v.mul(f, back)), v.mul(u, Math.max(6, L * 0.38)));
+    camPos = camPos
+      ? v.add(camPos, v.mul(v.sub(target, camPos), 1 - Math.exp(-dt * 7)))
+      : target;
+    dir = v.norm(v.sub(v.add(pos, v.mul(f, L)), camPos));
+    up = v.norm(v.add(v.mul(u, 0.6), v.mul(upAt(pos), 0.4)));
+  }
+  camera.setView({
+    destination: toC3(camPos),
+    orientation: { direction: toC3(dir), up: toC3(up) },
+  });
+}
+
+// ---------- HUD ----------
+function headingOf(s) {
+  const up = upAt(s.pos);
+  const northPole = { x: 0, y: 0, z: 1 };
+  const north = v.sub(northPole, v.mul(up, v.dot(northPole, up)));
+  if (v.len(north) < 1e-4) return null;
+  const n = v.norm(north);
+  const e = v.cross(n, up);
+  const deg = (Math.atan2(v.dot(s.f, e), v.dot(s.f, n)) * 180) / Math.PI;
+  return (deg + 360) % 360;
+}
+
+let lastAlt = null;
+function updateHud(dt) {
+  const s = state;
+  const carto = Cesium.Cartographic.fromCartesian(toC3(s.pos));
+  const alt = carto.height;
+  const vs = lastAlt == null ? 0 : (alt - lastAlt) / Math.max(dt, 1e-3);
+  lastAlt = alt;
+  const hdg = headingOf(s);
+  const { pitch, bank } = attitude(s);
+  $('spd').textContent = Math.round(s.speed * KT);
+  $('alt').textContent = Math.round(alt * FT).toLocaleString('en');
+  $('agl').textContent = Math.max(
+    0,
+    Math.round((alt - ground - plane.clearance) * FT),
+  ).toLocaleString('en');
+  $('hdg').textContent =
+    hdg == null ? '—' : String(Math.round(hdg)).padStart(3, '0');
+  $('vs').textContent = Math.round(vs * FT * 60).toLocaleString('en');
+  $('thrFill').style.height = `${Math.round(s.throttle * 100)}%`;
+  $('thrPct').textContent = `${Math.round(s.throttle * 100)}%`;
+  const lat = Cesium.Math.toDegrees(carto.latitude);
+  const lon = Cesium.Math.toDegrees(carto.longitude);
+  $('pos').textContent =
+    `${Math.abs(lat).toFixed(3)}° ${lat >= 0 ? 'شمال' : 'جنوب'} · ${Math.abs(lon).toFixed(3)}° ${lon >= 0 ? 'شرق' : 'غرب'}`;
+  $('horizon').style.transform =
+    `rotate(${(-bank * 180) / Math.PI}deg) translateY(${((pitch * 180) / Math.PI) * 3}px)`;
+  const warn = $('warn');
+  const agl = alt - ground - plane.clearance;
+  const msg = s.stalled
+    ? 'انهيار السرعة! زِد السرعة وأنزل المقدمة'
+    : s.onGround
+      ? s.speed < 1
+        ? 'على المدرج: زِد قوة المحرك للإقلاع'
+        : s.speed >= plane.spec.vr
+          ? 'السرعة كافية: ارفع المقدمة الآن'
+          : 'تسارع على الأرض'
+      : agl < 150 && vs < -8
+        ? 'ارتفاع منخفض!'
+        : '';
+  warn.textContent = msg;
+  warn.hidden = !msg;
+  warn.classList.toggle('danger', s.stalled || (agl < 150 && vs < -8));
+}
+
+// ---------- loop ----------
+scene.preRender.addEventListener(() => {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  frame++;
+  if (mode !== 'fly' || !state) return;
+  state = step(state, input(), plane.spec, dt, heights, plane.clearance);
+  placeModel();
+  updateCamera(dt);
+  updateHud(dt);
+  if (state.crashed) crash();
+});
+
+function crash() {
+  mode = 'crashed';
+  plane.model.show = false;
+  $('hud').hidden = true;
+  $('crash').hidden = false;
+}
+
+// ---------- menu ----------
+let lastSpawn = null;
+function openMenu() {
+  mode = 'menu';
+  $('hud').hidden = true;
+  $('crash').hidden = true;
+  $('menu').hidden = false;
+  if (plane?.model) plane.model.show = false;
+  releaseCamera?.();
+  releaseCamera = null;
+}
+
+function buildMenu() {
+  const kinds = $('aircraft');
+  kinds.replaceChildren(
+    ...Object.entries(AIRCRAFT).map(([key, a]) => {
+      const b = newButton();
+      b.textContent = a.name;
+      b.setAttribute('aria-pressed', String(key === aircraftKey));
+      b.addEventListener('click', () => {
+        aircraftKey = key;
+        for (const x of kinds.children)
+          x.setAttribute('aria-pressed', String(x === b));
+      });
+      return b;
+    }),
+  );
+  const tabs = $('regions');
+  const list = $('places');
+  const show = (i) => {
+    for (const [j, t] of [...tabs.children].entries())
+      t.setAttribute('aria-pressed', String(i === j));
+    list.replaceChildren(
+      ...REGIONS[i].places.map((p) => {
+        const b = newButton();
+        b.className = 'place';
+        const name = document.createElement('b');
+        name.textContent = p.name;
+        const sub = document.createElement('span');
+        sub.textContent = p.air
+          ? `في الجو · ${p.air.toLocaleString('en')} م`
+          : p.id;
+        b.append(name, sub);
+        b.addEventListener('click', () => {
+          lastSpawn = [
+            p.lat,
+            p.lon,
+            p.heading,
+            p.air ?? (startAir ? 1500 : null),
+          ];
+          spawn(...lastSpawn);
+        });
+        return b;
+      }),
+    );
+  };
+  tabs.replaceChildren(
+    ...REGIONS.map((r, i) => {
+      const b = newButton();
+      b.textContent = r.region;
+      b.addEventListener('click', () => show(i));
+      return b;
+    }),
+  );
+  show(0);
+  const setAir = (air) => {
+    startAir = air;
+    $('onGround').setAttribute('aria-pressed', String(!air));
+    $('inAir').setAttribute('aria-pressed', String(air));
+  };
+  $('onGround').addEventListener('click', () => setAir(false));
+  $('inAir').addEventListener('click', () => setAir(true));
+  $('pick').addEventListener('click', () => {
+    picking = true;
+    $('menu').hidden = true;
+    $('pickHint').hidden = false;
+  });
+  $('pickCancel').addEventListener('click', () => {
+    picking = false;
+    $('pickHint').hidden = true;
+    $('menu').hidden = false;
+  });
+}
+
+function pickStart(e) {
+  const box = canvas.getBoundingClientRect();
+  const xy = new Cesium.Cartesian2(e.clientX - box.left, e.clientY - box.top);
+  const hit =
+    (tileset && scene.pickPositionSupported && scene.pickPosition(xy)) ||
+    camera.pickEllipsoid(xy);
+  if (!hit) return;
+  picking = false;
+  $('pickHint').hidden = true;
+  const c = Cesium.Cartographic.fromCartesian(hit);
+  const heading = (Cesium.Math.toDegrees(camera.heading) + 360) % 360;
+  lastSpawn = [
+    Cesium.Math.toDegrees(c.latitude),
+    Cesium.Math.toDegrees(c.longitude),
+    heading,
+    Math.max(1500, c.height + 1200),
+  ];
+  spawn(...lastSpawn);
+}
+
+// ---------- start ----------
+buildMenu();
+camera.setView({
+  destination: Cesium.Cartesian3.fromDegrees(45, 25, 14_000_000),
+});
+Promise.all([loadWorld(), loadCatalog()])
+  .catch((error) => {
+    console.error('[flight] world failed to load', error);
+    $('source').textContent = 'تعذّر تحميل الخريطة. تحقق من اتصالك بالإنترنت.';
+  })
+  .finally(() => {
+    $('start').disabled = false;
+    $('start').textContent = 'اختر مكان الانطلاق';
+  });
+$('start').addEventListener('click', () =>
+  $('placesBox').scrollIntoView({ behavior: 'smooth' }),
+);
+window.__flight = {
+  get state() {
+    return state;
+  },
+  get mode() {
+    return mode;
+  },
+  spawn,
+};

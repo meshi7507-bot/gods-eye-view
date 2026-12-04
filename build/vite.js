@@ -240,6 +240,13 @@ export function createBrowserViteConfig({
     },
     build: {
       chunkSizeWarningLimit: 1500,
+      // The app, and flight mode (flight.html) as a page of its own.
+      rollupOptions: {
+        input: {
+          main: fileURLToPath(new URL('../index.html', import.meta.url)),
+          flight: fileURLToPath(new URL('../flight.html', import.meta.url)),
+        },
+      },
       // The places pack's tiles stay files, read only when a lookup touches
       // them; inlined, the small ones would all load with the first lookup.
       assetsInlineLimit: (file) =>
