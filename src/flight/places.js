@@ -9,8 +9,58 @@
 
 /** @typedef {{id: string, name: string, lat: number, lon: number, heading: number, air?: number}} Place */
 
-/** @type {{region: string, places: Place[]}[]} */
+/**
+ * Combat ranges are empty desert and ice, far from towns: the game's own
+ * targets stand there, never real buildings.
+ * @type {{region: string, combat?: boolean, places: Place[]}[]}
+ */
 export const REGIONS = [
+  {
+    region: 'ميادين القتال',
+    combat: true,
+    places: [
+      {
+        id: 'RUB',
+        name: 'الربع الخالي',
+        lat: 20.2,
+        lon: 51.0,
+        heading: 60,
+        air: 1200,
+      },
+      {
+        id: 'SAH',
+        name: 'الصحراء الكبرى',
+        lat: 23.4,
+        lon: 13.2,
+        heading: 90,
+        air: 1200,
+      },
+      {
+        id: 'NEV',
+        name: 'صحراء نيفادا',
+        lat: 37.6,
+        lon: -116.9,
+        heading: 0,
+        air: 2600,
+      },
+      {
+        id: 'ARC',
+        name: 'جليد القطب الشمالي',
+        lat: 86.0,
+        lon: -40.0,
+        heading: 180,
+        air: 1200,
+      },
+      {
+        id: 'ANT',
+        name: 'هضبة أنتاركتيكا',
+        lat: -82.0,
+        lon: 60.0,
+        heading: 0,
+        air: 4500,
+      },
+    ],
+  },
   {
     region: 'الشرق الأوسط',
     places: [

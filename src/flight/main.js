@@ -16,6 +16,7 @@ import { KEYLESS_TERRAIN_URL } from '../maps/keylessTerrain.js';
 import { createGoogleTokenSource } from '../maps/googleTokens.js';
 import { AIRCRAFT, attitude, createState, step, upAt, v } from './physics.js';
 import { REGIONS } from './places.js';
+import { ARMAMENT, createCombat } from './combat.js';
 
 const $ = (id) => document.getElementById(id);
 const KT = 1.94384;
@@ -43,6 +44,8 @@ let startAir = false;
 let picking = false;
 let aircraftKey = 'a320';
 let releaseCamera = null;
+let missileQueued = false;
+let combat = null;
 /** A new button from the page's template. */
 const newButton = () =>
   $('buttonTpl').content.firstElementChild.cloneNode(true);
@@ -188,7 +191,7 @@ function placeModel() {
   );
 }
 
-async function spawn(lat, lon, heading, air) {
+async function spawn(lat, lon, heading, air, mission = false) {
   mode = 'loading';
   $('menu').hidden = true;
   $('crash').hidden = true;
@@ -224,6 +227,11 @@ async function spawn(lat, lon, heading, air) {
   plane.model.show = true;
   placeModel();
   camPos = null;
+  combat.clear();
+  if (mission) await combat.start(state, aircraftKey);
+  $('combatHud').hidden = !mission;
+  $('fireBtn').hidden = !(mission && ARMAMENT[aircraftKey]?.gun);
+  $('missileBtn').hidden = !mission;
   $('loading').hidden = true;
   $('hud').hidden = false;
   mode = 'fly';
@@ -237,6 +245,7 @@ addEventListener('keydown', (e) => {
   if (mode !== 'fly') return;
   if (e.code === 'KeyC') toggleView();
   if (e.code === 'Escape') openMenu();
+  if (e.code === 'KeyM' || e.code === 'Enter') missileQueued = true;
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -326,6 +335,11 @@ brake.addEventListener('pointerdown', () => (touch.brake = true));
 for (const ev of ['pointerup', 'pointerleave', 'pointercancel'])
   brake.addEventListener(ev, () => (touch.brake = false));
 $('camBtn').addEventListener('click', toggleView);
+const fireBtn = $('fireBtn');
+fireBtn.addEventListener('pointerdown', () => (touch.fire = true));
+for (const ev of ['pointerup', 'pointerleave', 'pointercancel'])
+  fireBtn.addEventListener(ev, () => (touch.fire = false));
+$('missileBtn').addEventListener('click', () => (missileQueued = true));
 $('menuBtn').addEventListener('click', openMenu);
 $('retry').addEventListener('click', () => lastSpawn && spawn(...lastSpawn));
 $('crashMenu').addEventListener('click', openMenu);
@@ -432,11 +446,53 @@ scene.preRender.addEventListener(() => {
   placeModel();
   updateCamera(dt);
   updateHud(dt);
+  if (combat.active) {
+    const r = combat.update(dt, state, {
+      gun: keys.has('Space') || touch.fire === true,
+      missile: missileQueued,
+    });
+    missileQueued = false;
+    updateCombatHud(r);
+    if (r.dead)
+      return crash(
+        'أُسقطت طائرتك',
+        'تجنّب أن تبقى أمام المسيّرات طويلاً، وانعطف بحدّة.',
+      );
+    if (r.won) return finish(r.score);
+  }
   if (state.crashed) crash();
 });
 
-function crash() {
+function updateCombatHud(r) {
+  $('hpFill').style.width = `${r.health}%`;
+  $('score').textContent = r.score.toLocaleString('en');
+  $('left').textContent = `${r.targets} منشآت · ${r.drones} مسيّرات`;
+  $('ammo').textContent = r.missiles;
+  const lockEl = $('lock');
+  const at =
+    r.lock && Cesium.SceneTransforms.worldToWindowCoordinates(scene, r.lock);
+  lockEl.hidden = !at;
+  if (at) lockEl.style.transform = `translate(${at.x - 22}px, ${at.y - 22}px)`;
+}
+
+function finish(score) {
   mode = 'crashed';
+  combat.clear();
+  $('hud').hidden = true;
+  $('crashTitle').textContent = 'أنجزت المهمة!';
+  $('crashText').textContent =
+    `دمّرت كل الأهداف. نتيجتك: ${score.toLocaleString('en')} نقطة.`;
+  $('crash').hidden = false;
+}
+
+function crash(
+  title = 'تحطّمت الطائرة',
+  text = 'اهبط بزاوية خفيفة، والأجنحة مستوية، وسرعة نزول بطيئة.',
+) {
+  mode = 'crashed';
+  explodePlane();
+  $('crashTitle').textContent = title;
+  $('crashText').textContent = text;
   plane.model.show = false;
   $('hud').hidden = true;
   $('crash').hidden = false;
@@ -450,8 +506,15 @@ function openMenu() {
   $('crash').hidden = true;
   $('menu').hidden = false;
   if (plane?.model) plane.model.show = false;
+  combat.clear();
   releaseCamera?.();
   releaseCamera = null;
+}
+
+function selectAircraft(key) {
+  aircraftKey = key;
+  for (const x of $('aircraft').children)
+    x.setAttribute('aria-pressed', String(x.dataset.key === key));
 }
 
 function buildMenu() {
@@ -461,11 +524,8 @@ function buildMenu() {
       const b = newButton();
       b.textContent = a.name;
       b.setAttribute('aria-pressed', String(key === aircraftKey));
-      b.addEventListener('click', () => {
-        aircraftKey = key;
-        for (const x of kinds.children)
-          x.setAttribute('aria-pressed', String(x === b));
-      });
+      b.dataset.key = key;
+      b.addEventListener('click', () => selectAircraft(key));
       return b;
     }),
   );
@@ -486,11 +546,14 @@ function buildMenu() {
           : p.id;
         b.append(name, sub);
         b.addEventListener('click', () => {
+          const mission = Boolean(REGIONS[i].combat);
+          if (mission && !ARMAMENT[aircraftKey]) selectAircraft('t38');
           lastSpawn = [
             p.lat,
             p.lon,
             p.heading,
             p.air ?? (startAir ? 1500 : null),
+            mission,
           ];
           spawn(...lastSpawn);
         });
@@ -546,7 +609,34 @@ function pickStart(e) {
   spawn(...lastSpawn);
 }
 
+async function loadModel(name) {
+  const entry = catalog[name] ?? {};
+  const model = await Cesium.Model.fromGltfAsync({
+    url: `/models/fleet/${entry.file ?? `aircraft/${name}.glb`}`,
+  });
+  scene.primitives.add(model);
+  return model;
+}
+
+/** A burst of flame where the aircraft was. */
+function explodePlane() {
+  combatFx?.(state.pos);
+}
+let combatFx = null;
+
 // ---------- start ----------
+combat = createCombat(viewer, {
+  groundAt,
+  loadModel,
+  onEvent: (kind) => {
+    if (kind === 'hurt') {
+      $('hud').classList.remove('hurt');
+      void $('hud').offsetWidth;
+      $('hud').classList.add('hurt');
+    }
+  },
+});
+combatFx = (pos) => combat.blast(pos);
 buildMenu();
 camera.setView({
   destination: Cesium.Cartesian3.fromDegrees(45, 25, 14_000_000),

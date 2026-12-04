@@ -53,7 +53,7 @@
         <p>
           <b>الكمبيوتر:</b> W أو ↑ تُنزل المقدمة، S أو ↓ ترفعها، A و D للميلان،
           Q و E للدفّة، Shift أو R لزيادة قوة المحرك، Ctrl أو F لتقليلها، B
-          فرامل، C لتغيير الكاميرا، Esc للقائمة.
+          فرامل، Space للمدفع، M للصاروخ، C لتغيير الكاميرا، Esc للقائمة.
         </p>
         <p>
           <b>الجوال:</b> اسحب بإصبعك على الشاشة كعصا التحكم (للأعلى تُنزل
@@ -92,17 +92,30 @@
         <span id="thrPct">0%</span>
       </div>
       <div class="btns">
+        <button type="button" id="fireBtn" class="fire" hidden>مدفع</button>
+        <button type="button" id="missileBtn" class="fire" hidden>صاروخ</button>
         <button type="button" id="brake">فرامل</button>
         <button type="button" id="camBtn">الكاميرا</button>
         <button type="button" id="menuBtn">القائمة</button>
       </div>
       <div id="pos"></div>
+      <div id="combatHud" hidden>
+        <div class="hp"><i id="hpFill"></i></div>
+        <div class="stats">
+          <span>النقاط <b id="score">0</b></span>
+          <span>صواريخ <b id="ammo">0</b></span>
+          <span id="left"></span>
+        </div>
+      </div>
+      <div id="lock" hidden></div>
       <div id="stick" hidden><div id="knob"></div></div>
     </div>
 
     <div id="crash" class="panel small" hidden>
-      <h1>تحطّمت الطائرة</h1>
-      <p>اهبط بزاوية خفيفة، والأجنحة مستوية، وسرعة نزول بطيئة.</p>
+      <h1 id="crashTitle">تحطّمت الطائرة</h1>
+      <p id="crashText">
+        اهبط بزاوية خفيفة، والأجنحة مستوية، وسرعة نزول بطيئة.
+      </p>
       <button type="button" class="go" id="retry">حاول مجدداً</button>
       <button type="button" class="ghost" id="crashMenu">
         اختر مكاناً آخر

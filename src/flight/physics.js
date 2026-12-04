@@ -106,6 +106,17 @@ export const AIRCRAFT = {
     roll: 3.2,
     yaw: 0.45,
   },
+  mq9: {
+    name: 'مسيّرة MQ-9',
+    model: 'mq9',
+    vmax: 130,
+    vr: 40,
+    stall: 32,
+    accel: 3.5,
+    pitch: 0.75,
+    roll: 1.4,
+    yaw: 0.4,
+  },
   c172: {
     name: 'سيسنا 172 صغيرة',
     model: 'c172',
