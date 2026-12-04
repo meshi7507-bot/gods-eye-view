@@ -522,3 +522,8 @@ button:focus-visible {
     opacity: 0;
   }
 }
+.install-hint {
+  font-size: 13px;
+  opacity: 0.8;
+  margin: 6px 0 0;
+}

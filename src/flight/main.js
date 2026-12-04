@@ -17,6 +17,7 @@ import { createGoogleTokenSource } from '../maps/googleTokens.js';
 import { AIRCRAFT, attitude, createState, step, upAt, v } from './physics.js';
 import { REGIONS } from './places.js';
 import { ARMAMENT, createCombat } from './combat.js';
+import { setupInstall } from './install.js';
 
 const $ = (id) => document.getElementById(id);
 const KT = 1.94384;
@@ -341,6 +342,10 @@ for (const ev of ['pointerup', 'pointerleave', 'pointercancel'])
   fireBtn.addEventListener(ev, () => (touch.fire = false));
 $('missileBtn').addEventListener('click', () => (missileQueued = true));
 $('menuBtn').addEventListener('click', openMenu);
+setupInstall({
+  button: /** @type {HTMLButtonElement} */ ($('install')),
+  iosHint: $('iosHint'),
+});
 $('retry').addEventListener('click', () => lastSpawn && spawn(...lastSpawn));
 $('crashMenu').addEventListener('click', openMenu);
 

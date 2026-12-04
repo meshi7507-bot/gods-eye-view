@@ -8,7 +8,15 @@
     />
     <title>وضع الطيران</title>
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="manifest" href="/flight.webmanifest" />
+    <link rel="apple-touch-icon" href="/flight-icons/icon-180.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="طيران" />
     <meta name="theme-color" content="#0a0f14" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -48,6 +56,13 @@
       <button type="button" class="go" id="start" disabled>
         جارٍ التحميل…
       </button>
+      <button type="button" class="ghost" id="install" hidden>
+        ثبّت اللعبة على جهازك
+      </button>
+      <p class="install-hint" id="iosHint" hidden>
+        للتثبيت على آيفون: اضغط زر المشاركة في سفاري، ثم «إضافة إلى الشاشة
+        الرئيسية».
+      </p>
       <details class="help">
         <summary>طريقة التحكم</summary>
         <p>
