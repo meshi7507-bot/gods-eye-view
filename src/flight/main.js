@@ -19,6 +19,7 @@ import { REGIONS } from './places.js';
 import { ARMAMENT, createCombat } from './combat.js';
 import { setupInstall } from './install.js';
 import { createFoot } from './foot.js';
+import { createAudio } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 const KT = 1.94384;
@@ -58,7 +59,10 @@ const footCtl = {
   reload: false,
   swap: false,
   zoom: false,
+  grenade: false,
 };
+const audio = createAudio();
+let timeOfDay = 'now';
 /** A new button from the page's template. */
 const newButton = () =>
   $('buttonTpl').content.firstElementChild.cloneNode(true);
@@ -219,6 +223,7 @@ async function spawn(lat, lon, heading, air, mission = false) {
     plane?.key === aircraftKey ? null : loadPlane(aircraftKey),
     waitForTiles(),
   ]);
+  applyTime(lon);
   const g = await groundAt(lat, lon);
   ground = g;
   const enu = Cesium.Transforms.eastNorthUpToFixedFrame(
@@ -461,8 +466,14 @@ scene.preRender.addEventListener(() => {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   frame++;
+  if (mode !== 'fly' || !state) audio.engine(null);
   if (mode === 'foot') return footFrame(dt);
   if (mode !== 'fly' || !state) return;
+  audio.engine(
+    aircraftKey === 'c172' ? 'prop' : 'jet',
+    state.throttle,
+    state.speed,
+  );
   state = step(state, input(), plane.spec, dt, heights, plane.clearance);
   placeModel();
   updateCamera(dt);
@@ -657,23 +668,52 @@ let combatFx = null;
 combat = createCombat(viewer, {
   groundAt,
   loadModel,
-  onEvent: (kind) => {
+  onEvent: (kind, info) => {
+    const away = (pos) => (pos && state ? v.len(v.sub(pos, state.pos)) : 0);
     if (kind === 'hurt') {
-      $('hud').classList.remove('hurt');
-      void $('hud').offsetWidth;
-      $('hud').classList.add('hurt');
+      flashOnce($('hud'), 'hurt');
+      audio.hurt();
     }
+    if (kind === 'gun') audio.shot('cannon');
+    if (kind === 'enemyGun') audio.shot('rifle', away(info?.pos));
+    if (kind === 'missile') audio.missile();
+    if (kind === 'explosion') audio.explosion(away(info?.pos), info?.big);
+    if (kind === 'kill') audio.hitMarker(true);
   },
 });
 combatFx = (pos) => combat.blast(pos);
 foot = createFoot(viewer, {
   sampleGround,
   groundAt,
-  onEvent: (kind) => {
-    if (kind === 'shot') flashOnce($('flash'), 'on');
-    if (kind === 'hurt') flashOnce($('footHud'), 'hurt');
+  blast: (pos, big) => combat.blast(pos, big),
+  onEvent: (kind, info) => {
+    if (kind === 'shot') {
+      flashOnce($('flash'), 'on');
+      audio.shot(info?.weapon);
+    }
+    if (kind === 'hurt') {
+      flashOnce($('footHud'), 'hurt');
+      audio.hurt();
+    }
+    if (kind === 'hit') {
+      flashOnce($('hitMark'), 'on');
+      audio.hitMarker(false);
+    }
+    if (kind === 'kill') {
+      $('hitMark').classList.remove('on');
+      flashOnce($('hitMark'), 'kill');
+      audio.hitMarker(true);
+    }
+    if (kind === 'enemyShot') {
+      audio.shot('rifle', info?.dist ?? 50);
+      if (info?.near) audio.whiz();
+    }
+    if (kind === 'reload') audio.reload();
+    if (kind === 'step') audio.step(info?.run);
+    if (kind === 'throw') audio.grenadeThrow();
   },
 });
+// Combat's own explosion event already sounds grenades and houses.
 buildMenu();
 camera.setView({
   destination: Cesium.Cartesian3.fromDegrees(45, 25, 14_000_000),
@@ -726,7 +766,9 @@ async function spawnFoot(lat, lon, heading, mission) {
   });
   await waitForTiles();
   await foot.start(lat, lon, heading, mission);
+  applyTime(lon);
   for (const id of [
+    'grenadeBtn',
     'footWeapon',
     'swapBtn',
     'reloadBtn',
@@ -744,6 +786,7 @@ async function spawnFoot(lat, lon, heading, mission) {
     reload: false,
     swap: false,
     zoom: false,
+    grenade: false,
   });
   mode = 'foot';
 }
@@ -759,6 +802,7 @@ function footKey(e) {
   if (e.code === 'KeyR') footCtl.reload = true;
   if (e.code === 'KeyQ') footCtl.swap = true;
   if (e.code === 'KeyZ') footCtl.zoom = true;
+  if (e.code === 'KeyG') footCtl.grenade = true;
   const n = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
   if (n >= 0) footCtl.swap = ['pistol', 'rifle', 'sniper'][n];
   if (e.code === 'Space') {
@@ -823,6 +867,7 @@ $('swapBtn').addEventListener('click', () => (footCtl.swap = true));
 $('reloadBtn').addEventListener('click', () => (footCtl.reload = true));
 $('zoomBtn').addEventListener('click', () => (footCtl.zoom = true));
 $('jumpBtn').addEventListener('click', () => (footCtl.jump = true));
+$('grenadeBtn').addEventListener('click', () => (footCtl.grenade = true));
 $('footMenuBtn').addEventListener('click', openMenu);
 
 function footFrame(dt) {
@@ -845,9 +890,11 @@ function footFrame(dt) {
     reload: footCtl.reload,
     swap: footCtl.swap,
     zoom: footCtl.zoom,
+    grenade: footCtl.grenade,
   });
   footCtl.look.x = footCtl.look.y = 0;
   footCtl.jump = footCtl.reload = footCtl.swap = footCtl.zoom = false;
+  footCtl.grenade = false;
 
   $('footHpFill').style.width = `${r.health}%`;
   if (r.armed) {
@@ -856,6 +903,8 @@ function footFrame(dt) {
     $('weaponName').textContent = r.weapon;
     $('mag').textContent = r.reloading ? 'تعبئة…' : `${r.mag} / ${r.reserve}`;
     $('zoomBtn').hidden = r.key !== 'sniper';
+    $('nades').textContent = `قنابل: ${r.grenades} · بيوت قائمة: ${r.houses}`;
+    $('grenadeBtn').disabled = r.grenades <= 0;
     $('scope').hidden = !r.zoomed;
     $('cross').hidden = r.zoomed;
   } else {
@@ -881,3 +930,52 @@ function endFoot(title, text) {
   $('crashText').textContent = text;
   $('crash').hidden = false;
 }
+
+// ---------- light, time of day and sound ----------
+/** Real sunlight and shadows; the sun follows the clock. */
+function setupLighting() {
+  scene.globe.enableLighting = true;
+  scene.fog.enabled = true;
+  viewer.clock.shouldAnimate = true;
+  viewer.clock.multiplier = 1;
+  const phone = matchMedia('(pointer: coarse)').matches;
+  viewer.shadows = !phone;
+  if (!phone) {
+    scene.shadowMap.softShadows = false;
+    scene.shadowMap.maximumDistance = 1500;
+    scene.shadowMap.darkness = 0.45;
+  }
+}
+
+/** Set the clock so the sun stands where the chosen time of day puts it. */
+function applyTime(lonDeg) {
+  if (timeOfDay === 'now') {
+    viewer.clock.currentTime = Cesium.JulianDate.now();
+    return;
+  }
+  const localHour = { day: 11, dusk: 16.9, night: 23 }[timeOfDay];
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  const utc = (((localHour - lonDeg / 15) % 24) + 24) % 24;
+  d.setTime(d.getTime() + utc * 3600_000);
+  viewer.clock.currentTime = Cesium.JulianDate.fromDate(d);
+}
+
+for (const b of $('timeOfDay').querySelectorAll('button'))
+  b.addEventListener('click', () => {
+    timeOfDay = b.dataset.time;
+    for (const x of $('timeOfDay').querySelectorAll('button'))
+      x.setAttribute('aria-pressed', String(x === b));
+  });
+
+const soundLabel = () =>
+  ($('soundBtn').textContent = audio.muted ? 'الصوت: مكتوم' : 'الصوت: يعمل');
+soundLabel();
+$('soundBtn').addEventListener('click', () => {
+  audio.toggleMute();
+  soundLabel();
+});
+// Browsers only start sound after a tap or key press.
+for (const ev of ['pointerdown', 'keydown'])
+  addEventListener(ev, () => audio.unlock(), { capture: true });
+setupLighting();

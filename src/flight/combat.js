@@ -125,7 +125,7 @@ export function createCombat(
       }),
     );
     effects.push({ primitive: fire, t: 4 });
-    onEvent('explosion', { big });
+    onEvent('explosion', { big, pos });
   }
 
   // ---------- ground targets ----------
@@ -338,6 +338,7 @@ export function createCombat(
     if (d.cool <= 0 && z > 0.97 && dist < 1600) {
       d.cool = 1 / DRONE_GUN.rate;
       fireBullet(d.state, DRONE_GUN, 'enemy');
+      onEvent('enemyGun', { pos: d.state.pos });
     }
   }
 
@@ -456,6 +457,7 @@ export function createCombat(
       if (armed?.gun && controls.gun && gunCooldown <= 0) {
         gunCooldown = 1 / GUN.rate;
         fireBullet(player, GUN, 'player');
+        onEvent('gun');
       }
       if (controls.missile) fireMissile(player);
       for (const d of drones) if (d.alive) droneAI(d, player, dt);
@@ -570,9 +572,9 @@ export function createCombat(
       };
     },
 
-    /** A large explosion at an ECEF position (the player's crash). */
-    blast(pos) {
-      explosion(pos, true);
+    /** An explosion at an ECEF position: the player's crash, grenades, houses. */
+    blast(pos, big = true) {
+      explosion(pos, big);
     },
 
     /** Remove everything the mission built. */

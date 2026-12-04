@@ -45,6 +45,18 @@
         </button>
         <button type="button" id="inAir" aria-pressed="false">في الجو</button>
       </div>
+      <h2>الوقت</h2>
+      <div class="seg" id="timeOfDay">
+        <button type="button" data-time="now" aria-pressed="true">الآن</button>
+        <button type="button" data-time="day" aria-pressed="false">نهار</button>
+        <button type="button" data-time="dusk" aria-pressed="false">
+          غروب
+        </button>
+        <button type="button" data-time="night" aria-pressed="false">
+          ليل
+        </button>
+      </div>
+      <button type="button" class="ghost" id="soundBtn">الصوت: يعمل</button>
       <div id="placesBox">
         <h2>المكان</h2>
         <div class="chips tabs" id="regions"></div>
@@ -78,9 +90,11 @@
         <p>
           <b>على الأقدام:</b> اختر «جندي على الأقدام». W A S D للمشي، Shift
           للركض، Space للقفز، اضغط على الشاشة ثم حرّك الفأرة للنظر، الزر الأيسر
-          للإطلاق والأيمن للمنظار، R للتعبئة، 1 و 2 و 3 أو Q لتبديل السلاح. على
-          الجوال: اسحب على النصف الأيسر للمشي، وعلى النصف الأيمن للنظر. الأسلحة
-          تُحمل في ميادين القتال فقط، وكل جندي تقضي عليه يعيد لك 15 من صحتك.
+          للإطلاق والأيمن للمنظار، R للتعبئة، 1 و 2 و 3 أو Q لتبديل السلاح، G
+          لرمي قنبلة. على الجوال: اسحب على النصف الأيسر للمشي، وعلى النصف الأيمن
+          للنظر. الأسلحة تُحمل في ميادين القتال فقط، وكل جندي تقضي عليه يعيد لك
+          15 من صحتك. في الميدان قرية يختبئ الأعداء خلف بيوتها، والقنابل تهدم
+          البيوت.
         </p>
         <p>مواقع المطارات تقريبية، فقد تبدأ بجانب المدرج لا عليه تماماً.</p>
       </details>
@@ -136,17 +150,19 @@
       <div id="cross" aria-hidden="true"></div>
       <div id="scope" aria-hidden="true" hidden></div>
       <div id="flash" aria-hidden="true"></div>
+      <div id="hitMark" aria-hidden="true"></div>
       <div class="foot-top">
         <div class="hp"><i id="footHpFill"></i></div>
         <span id="footInfo"></span>
       </div>
       <div class="foot-weapon" id="footWeapon">
-        <b id="weaponName"></b><span id="mag"></span>
+        <b id="weaponName"></b><span id="mag"></span><small id="nades"></small>
       </div>
       <div class="btns foot-btns">
         <button type="button" id="swapBtn">تبديل السلاح</button>
         <button type="button" id="reloadBtn">تعبئة</button>
         <button type="button" id="zoomBtn">منظار</button>
+        <button type="button" id="grenadeBtn">قنبلة</button>
         <button type="button" id="jumpBtn">قفز</button>
         <button type="button" class="fire" id="shootBtn">إطلاق</button>
         <button type="button" id="footMenuBtn">القائمة</button>
