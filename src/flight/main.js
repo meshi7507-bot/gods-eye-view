@@ -18,6 +18,7 @@ import { AIRCRAFT, attitude, createState, step, upAt, v } from './physics.js';
 import { REGIONS } from './places.js';
 import { ARMAMENT, createCombat } from './combat.js';
 import { setupInstall } from './install.js';
+import { createFoot } from './foot.js';
 
 const $ = (id) => document.getElementById(id);
 const KT = 1.94384;
@@ -47,6 +48,17 @@ let aircraftKey = 'a320';
 let releaseCamera = null;
 let missileQueued = false;
 let combat = null;
+let foot = null;
+const FOOT = 'foot';
+// On-foot controls gathered between frames.
+const footCtl = {
+  look: { x: 0, y: 0 },
+  fire: false,
+  jump: false,
+  reload: false,
+  swap: false,
+  zoom: false,
+};
 /** A new button from the page's template. */
 const newButton = () =>
   $('buttonTpl').content.firstElementChild.cloneNode(true);
@@ -193,6 +205,7 @@ function placeModel() {
 }
 
 async function spawn(lat, lon, heading, air, mission = false) {
+  if (aircraftKey === FOOT) return spawnFoot(lat, lon, heading, mission);
   mode = 'loading';
   $('menu').hidden = true;
   $('crash').hidden = true;
@@ -243,6 +256,7 @@ const keys = new Set();
 const touch = { stick: null, throttle: null, thrValue: null };
 addEventListener('keydown', (e) => {
   keys.add(e.code);
+  if (mode === 'foot') return footKey(e);
   if (mode !== 'fly') return;
   if (e.code === 'KeyC') toggleView();
   if (e.code === 'Escape') openMenu();
@@ -283,6 +297,7 @@ function input() {
 const canvas = scene.canvas;
 canvas.addEventListener('pointerdown', (e) => {
   if (picking) return pickStart(e);
+  if (mode === 'foot') return footPointerDown(e);
   if (mode !== 'fly' || e.pointerType === 'mouse') return;
   if (e.clientX < innerWidth * 0.6 && !touch.stick) {
     touch.stick = {
@@ -446,6 +461,7 @@ scene.preRender.addEventListener(() => {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   frame++;
+  if (mode === 'foot') return footFrame(dt);
   if (mode !== 'fly' || !state) return;
   state = step(state, input(), plane.spec, dt, heights, plane.clearance);
   placeModel();
@@ -512,6 +528,7 @@ function openMenu() {
   $('menu').hidden = false;
   if (plane?.model) plane.model.show = false;
   combat.clear();
+  leaveFoot();
   releaseCamera?.();
   releaseCamera = null;
 }
@@ -534,6 +551,12 @@ function buildMenu() {
       return b;
     }),
   );
+  const soldier = newButton();
+  soldier.textContent = 'جندي على الأقدام';
+  soldier.setAttribute('aria-pressed', 'false');
+  soldier.dataset.key = FOOT;
+  soldier.addEventListener('click', () => selectAircraft(FOOT));
+  kinds.append(soldier);
   const tabs = $('regions');
   const list = $('places');
   const show = (i) => {
@@ -552,7 +575,8 @@ function buildMenu() {
         b.append(name, sub);
         b.addEventListener('click', () => {
           const mission = Boolean(REGIONS[i].combat);
-          if (mission && !ARMAMENT[aircraftKey]) selectAircraft('t38');
+          if (mission && aircraftKey !== FOOT && !ARMAMENT[aircraftKey])
+            selectAircraft('t38');
           lastSpawn = [
             p.lat,
             p.lon,
@@ -642,6 +666,14 @@ combat = createCombat(viewer, {
   },
 });
 combatFx = (pos) => combat.blast(pos);
+foot = createFoot(viewer, {
+  sampleGround,
+  groundAt,
+  onEvent: (kind) => {
+    if (kind === 'shot') flashOnce($('flash'), 'on');
+    if (kind === 'hurt') flashOnce($('footHud'), 'hurt');
+  },
+});
 buildMenu();
 camera.setView({
   destination: Cesium.Cartesian3.fromDegrees(45, 25, 14_000_000),
@@ -665,5 +697,187 @@ window.__flight = {
   get mode() {
     return mode;
   },
+  get foot() {
+    return foot;
+  },
+  footCtl,
   spawn,
 };
+
+// ---------- on foot ----------
+function flashOnce(el, cls) {
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
+
+async function spawnFoot(lat, lon, heading, mission) {
+  mode = 'loading';
+  $('menu').hidden = true;
+  $('crash').hidden = true;
+  $('hud').hidden = true;
+  $('loading').hidden = false;
+  releaseCamera ??= inputFor(viewer).suspendCamera('flight');
+  if (plane?.model) plane.model.show = false;
+  combat.clear();
+  camera.setView({
+    destination: Cesium.Cartesian3.fromDegrees(lon, lat, 1800),
+    orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+  });
+  await waitForTiles();
+  await foot.start(lat, lon, heading, mission);
+  for (const id of [
+    'footWeapon',
+    'swapBtn',
+    'reloadBtn',
+    'zoomBtn',
+    'shootBtn',
+  ])
+    $(id).hidden = !mission;
+  $('scope').hidden = true;
+  $('cross').hidden = false;
+  $('loading').hidden = true;
+  $('footHud').hidden = false;
+  Object.assign(footCtl, {
+    fire: false,
+    jump: false,
+    reload: false,
+    swap: false,
+    zoom: false,
+  });
+  mode = 'foot';
+}
+
+function leaveFoot() {
+  foot?.stop();
+  $('footHud').hidden = true;
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+
+function footKey(e) {
+  if (e.code === 'Escape') return openMenu();
+  if (e.code === 'KeyR') footCtl.reload = true;
+  if (e.code === 'KeyQ') footCtl.swap = true;
+  if (e.code === 'KeyZ') footCtl.zoom = true;
+  const n = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
+  if (n >= 0) footCtl.swap = ['pistol', 'rifle', 'sniper'][n];
+  if (e.code === 'Space') {
+    footCtl.jump = true;
+    e.preventDefault();
+  }
+  if (e.code.startsWith('Arrow')) e.preventDefault();
+}
+
+const look = { id: null, x: 0, y: 0 };
+function footPointerDown(e) {
+  if (e.pointerType === 'mouse') {
+    if (document.pointerLockElement !== canvas) {
+      canvas.requestPointerLock?.();
+      return;
+    }
+    if (e.button === 0) footCtl.fire = true;
+    if (e.button === 2) footCtl.zoom = true;
+    return;
+  }
+  if (e.clientX < innerWidth * 0.5 && !touch.stick) {
+    touch.stick = {
+      id: e.pointerId,
+      ox: e.clientX,
+      oy: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+    };
+    $('stick').hidden = false;
+    $('stick').style.transform =
+      `translate(${e.clientX - 60}px, ${e.clientY - 60}px)`;
+  } else if (look.id == null) {
+    Object.assign(look, { id: e.pointerId, x: e.clientX, y: e.clientY });
+  }
+}
+canvas.addEventListener('pointermove', (e) => {
+  if (mode !== 'foot') return;
+  if (e.pointerType === 'mouse' && document.pointerLockElement === canvas) {
+    footCtl.look.x += e.movementX * 0.0022;
+    footCtl.look.y += e.movementY * 0.0022;
+  } else if (look.id === e.pointerId) {
+    footCtl.look.x += (e.clientX - look.x) * 0.006;
+    footCtl.look.y += (e.clientY - look.y) * 0.006;
+    look.x = e.clientX;
+    look.y = e.clientY;
+  }
+});
+const lookRelease = (e) => {
+  if (look.id === e.pointerId) look.id = null;
+  if (e.pointerType === 'mouse' && e.button === 0) footCtl.fire = false;
+};
+canvas.addEventListener('pointerup', lookRelease);
+canvas.addEventListener('pointercancel', lookRelease);
+canvas.addEventListener('contextmenu', (e) => {
+  if (mode === 'foot') e.preventDefault();
+});
+const shootBtn = $('shootBtn');
+shootBtn.addEventListener('pointerdown', () => (footCtl.fire = true));
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave'])
+  shootBtn.addEventListener(ev, () => (footCtl.fire = false));
+$('swapBtn').addEventListener('click', () => (footCtl.swap = true));
+$('reloadBtn').addEventListener('click', () => (footCtl.reload = true));
+$('zoomBtn').addEventListener('click', () => (footCtl.zoom = true));
+$('jumpBtn').addEventListener('click', () => (footCtl.jump = true));
+$('footMenuBtn').addEventListener('click', openMenu);
+
+function footFrame(dt) {
+  const k = (...codes) => (codes.some((c) => keys.has(c)) ? 1 : 0);
+  const move = { x: k('KeyD') - k('KeyA'), y: k('KeyS') - k('KeyW') };
+  if (touch.stick) {
+    move.x = Math.max(-1, Math.min(1, (touch.stick.x - touch.stick.ox) / 50));
+    move.y = Math.max(-1, Math.min(1, (touch.stick.y - touch.stick.oy) / 50));
+  }
+  footCtl.look.x += (k('ArrowRight') - k('ArrowLeft')) * 1.8 * dt;
+  footCtl.look.y += (k('ArrowDown') - k('ArrowUp')) * 1.2 * dt;
+  const r = foot.update(dt, {
+    move,
+    run:
+      k('ShiftLeft', 'ShiftRight') === 1 ||
+      (Math.hypot(move.x, move.y) > 0.95 && !!touch.stick),
+    jump: footCtl.jump,
+    look: { ...footCtl.look },
+    fire: footCtl.fire,
+    reload: footCtl.reload,
+    swap: footCtl.swap,
+    zoom: footCtl.zoom,
+  });
+  footCtl.look.x = footCtl.look.y = 0;
+  footCtl.jump = footCtl.reload = footCtl.swap = footCtl.zoom = false;
+
+  $('footHpFill').style.width = `${r.health}%`;
+  if (r.armed) {
+    $('footInfo').textContent =
+      `${r.enemies} جنود متبقّون · ${r.score.toLocaleString('en')} نقطة`;
+    $('weaponName').textContent = r.weapon;
+    $('mag').textContent = r.reloading ? 'تعبئة…' : `${r.mag} / ${r.reserve}`;
+    $('zoomBtn').hidden = r.key !== 'sniper';
+    $('scope').hidden = !r.zoomed;
+    $('cross').hidden = r.zoomed;
+  } else {
+    $('footInfo').textContent =
+      'تجوّل على الأقدام · الأسلحة في ميادين القتال فقط';
+  }
+  if (r.dead)
+    return endFoot(
+      'قُتلت',
+      'تحرّك باستمرار، فالحركة تصعّب إصابتك، وابدأ بالأقرب.',
+    );
+  if (r.armed && r.won)
+    return endFoot(
+      'أنجزت المهمة!',
+      `قضيت على كل الجنود. نتيجتك: ${r.score.toLocaleString('en')} نقطة.`,
+    );
+}
+
+function endFoot(title, text) {
+  mode = 'crashed';
+  leaveFoot();
+  $('crashTitle').textContent = title;
+  $('crashText').textContent = text;
+  $('crash').hidden = false;
+}
