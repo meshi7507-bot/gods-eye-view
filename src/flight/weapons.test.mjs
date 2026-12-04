@@ -42,7 +42,9 @@ test('an empty magazine reloads from the reserve', () => {
 test('ray hits the head before the body and respects range', () => {
   const o = { x: 0, y: 0, z: 1.65 };
   const d = { x: 1, y: 0, z: 0 };
-  assert.ok(Math.abs(raySphere(o, d, { x: 10, y: 0, z: 1.65 }, 0.5) - 9.5) < 1e-9);
+  assert.ok(
+    Math.abs(raySphere(o, d, { x: 10, y: 0, z: 1.65 }, 0.5) - 9.5) < 1e-9,
+  );
   assert.equal(raySphere(o, d, { x: -10, y: 0, z: 1.65 }, 0.5), null);
 
   const soldier = {
